@@ -1,6 +1,6 @@
 /*
  * ============================================================
- *  NixieClockCardWebgl — Home Assistant Custom Card  v1.7.3
+ *  NixieClockCardWebgl — Home Assistant Custom Card  v1.7.4
  *  Usage: add to resources as /local/nixie-clock-card-webgl.js
  * ============================================================
  *
@@ -64,7 +64,7 @@
 (function(){
 'use strict';
 
-const NCW_VERSION = '1.7.3';
+const NCW_VERSION = '1.7.4';
 
 function _ncwSafeColor(v, fb) {
   const s = String(v ?? '').trim();
@@ -1007,6 +1007,7 @@ class NixieClockCardWebglEditor extends HTMLElement {
       .row { display:flex;align-items:center;gap:8px;margin-bottom:6px; }
       .row label { flex:0 0 160px;font-size:12px;color:var(--ned-label); }
       .field-wrap { flex:1;min-width:0;display:flex; }
+      input[type=number]::-webkit-inner-spin-button { opacity:1; }
       input[type=text],input[type=number],select { flex:1;width:100%;padding:4px 8px;border:1px solid var(--ned-line);border-radius:4px;background:var(--card-background-color);color:var(--primary-text-color);font-size:12px;outline:none;box-sizing:border-box; }
       input:focus,select:focus { box-shadow:0 0 0 1px var(--primary-color); }
       .color-row { display:flex;gap:8px;flex:1; }
@@ -1079,6 +1080,61 @@ if (!customElements.get(NCW_TAG)) {
   customElements.define(NCW_TAG, NixieClockCardWebgl);
 }
 if (!customElements.get(NCW_TAG + '-editor')) {
+  // Champs numériques à flèches : clé → { base, pas, min, max, px }.
+  // base = valeur réelle quand le champ est vide (nombre, ou fonction de n(clé) pour un défaut qui dépend d'un autre champ).
+  // px = CSS posé tel quel par la card : un nombre nu reçoit l'unité.
+  // Une valeur en em, rem ou clamp() garde un champ texte : un type=number l'afficherait vide.
+  ((Editor, table) => {
+    const P = Editor.prototype, NB = /^\s*(-?(?:\d+\.?\d*|\.\d+))\s*(?:px)?\s*$/;
+    const nb = v => { const m = NB.exec(v ?? ''); return m ? +m[1] : null; };
+    const cle = el => (el.dataset.section ? el.dataset.section + '.' : '') + (el.dataset.key || el.dataset.k || '');
+    const def = k => table[k] || table[k.replace(/\.\d+\./, '.*.')];
+    const champs = ed => [...(ed.shadowRoot || ed).querySelectorAll('input')].filter(el => /^(text|number)$/.test(el.type) && def(cle(el)));
+    const libre = el => el.getRootNode().activeElement !== el;
+    const base = (ed, k) => {
+      const b = def(k)?.base;
+      return typeof b === 'function' ? b(q => nb(champs(ed).find(el => cle(el) === q)?.value) ?? base(ed, q), ed) : b;
+    };
+    const montre = ed => champs(ed).filter(libre).forEach(el => {
+      const k = cle(el), d = def(k), v = String(el.value).trim(), n = nb(v);
+      el.type = v && n === null ? 'text' : 'number';
+      if (d.pas != null) el.step = d.pas;
+      if (d.min != null) el.min = d.min;
+      if (d.max != null) el.max = d.max;
+      el.value = n ?? v;
+      if (d.base != null) el.placeholder = base(ed, k);
+    });
+    // champ vide : les flèches partent du défaut affiché, pas de zéro
+    const amorce = (ed, el) => {
+      if (el?.type !== 'number' || el.value !== '' || el.validity.badInput) return;
+      const b = base(ed, cle(el)) ?? nb(el.placeholder);
+      if (b != null) { el.value = b; el._amorce = true; }
+    };
+    const branche = ed => {
+      if (ed._fleches) return;
+      ed._fleches = true;
+      const r = ed.shadowRoot || ed;
+      r.addEventListener('pointerdown', e => { if (e.pointerType === 'mouse' && e.offsetX > e.target.offsetWidth - 28) amorce(ed, e.target); }, true);
+      r.addEventListener('keydown', e => { if (e.key === 'ArrowUp' || e.key === 'ArrowDown') amorce(ed, e.target); }, true);
+      r.addEventListener('input', e => { e.target._amorce = false; }, true);
+      const annule = e => { if (e.target._amorce) { e.target.value = ''; e.target._amorce = false; } };
+      r.addEventListener('pointerup', annule, true);
+      r.addEventListener('focusout', e => { annule(e); setTimeout(() => montre(ed)); });
+    };
+    for (const m of ['_render', '_renderEditor', '_build', '_syncValues', '_sync', '_buildEditor', '_syncEditor']) {
+      const f = P[m];
+      if (f) P[m] = function (...a) {
+        champs(this).filter(libre).forEach(el => { el.type = 'text'; });
+        const r = f.apply(this, a);
+        branche(this); montre(this);
+        return r;
+      };
+    }
+    if (Object.values(table).some(d => d.px)) {
+      const f = P._set;
+      P._set = function (k, v, ...a) { return f.call(this, k, def(k)?.px && v !== '' && nb(v) !== null ? nb(v) + 'px' : v, ...a); };
+    }
+  })(NixieClockCardWebglEditor, {});
   customElements.define(NCW_TAG + '-editor', NixieClockCardWebglEditor);
 }
 window.customCards = window.customCards || [];
